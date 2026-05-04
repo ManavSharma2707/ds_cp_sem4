@@ -7,6 +7,7 @@
 // Build a balanced 2D KD-Tree.
 // ---------------------------------------------------------------------------
 void KDTree::build(std::vector<Point2D> points) {
+    m_size = points.size();
     m_root = buildRecursive(points, 0, static_cast<int>(points.size()) - 1, 0);
 }
 

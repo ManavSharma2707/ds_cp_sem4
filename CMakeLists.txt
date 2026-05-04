@@ -18,6 +18,9 @@ set(SOURCES
     src/CSVParser.cpp
     src/Trie.cpp
     src/KDTree.cpp
+    src/BPlusTree.cpp
+    src/SegmentTree.cpp
+    src/DSU.cpp
     src/SearchEngine.cpp
     src/Utils.cpp
 )

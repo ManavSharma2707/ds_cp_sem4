@@ -3,16 +3,17 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
+#include <utility>
 
 struct TrieNode {
-    // Children indexed by printable ASCII (0–127)
-    // unique_ptr default-initializes to nullptr — no explicit init needed
-    std::unique_ptr<TrieNode> children[128];
+    // Compressed edge label from parent to this node.
+    std::string edge;
+    std::unordered_map<char, std::unique_ptr<TrieNode>> children;
     bool isEnd = false;
-    // Restaurant IDs whose normalized name ends here
     std::vector<int> restaurantIds;
 
     TrieNode() = default;
+    explicit TrieNode(std::string label) : edge(std::move(label)) {}
 };
 
 struct FuzzyMatch {
@@ -41,12 +42,23 @@ private:
     std::unique_ptr<TrieNode> m_root;
     size_t m_size;
 
-    // DFS helper for fuzzy search
-    void dfs(const TrieNode* node,
-             char            ch,
-             const std::string& word,
-             const std::string& query,
-             std::vector<int>& prevRow,
-             std::vector<FuzzyMatch>& results,
-             int maxDist) const;
+    static std::string asciiKey(const std::string& s);
+    static size_t commonPrefixLen(const std::string& a,
+                                  const std::string& b,
+                                  size_t bStart);
+    TrieNode* splitChild(TrieNode* parent,
+                         char childKey,
+                         size_t splitPos);
+    static std::vector<int> nextDpRow(char ch,
+                                      const std::string& query,
+                                      const std::vector<int>& prevRow,
+                                      int wordLength);
+    static void collectIds(const TrieNode* node, std::vector<int>& ids);
+
+    void dfsEdge(const TrieNode* node,
+                 const std::string& wordPrefix,
+                 const std::string& query,
+                 const std::vector<int>& prevRow,
+                 std::vector<FuzzyMatch>& results,
+                 int maxDist) const;
 };

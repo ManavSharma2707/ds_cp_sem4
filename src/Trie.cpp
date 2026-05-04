@@ -1,97 +1,165 @@
 #include "Trie.h"
 #include <algorithm>
-#include <limits>
 
 // ---------------------------------------------------------------------------
 // Trie
 // ---------------------------------------------------------------------------
 Trie::Trie() : m_root(std::make_unique<TrieNode>()), m_size(0) {}
 
-void Trie::insert(const std::string& normName, int restaurantId) {
-    TrieNode* cur = m_root.get();
-    for (unsigned char c : normName) {
-        if (c >= 128) continue; // skip non-ASCII
-        if (!cur->children[c])
-            cur->children[c] = std::make_unique<TrieNode>();
-        cur = cur->children[c].get();
+std::string Trie::asciiKey(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (unsigned char c : s) {
+        if (c < 128) out.push_back(static_cast<char>(c));
     }
+    return out;
+}
+
+size_t Trie::commonPrefixLen(const std::string& a,
+                             const std::string& b,
+                             size_t bStart) {
+    size_t i = 0;
+    while (i < a.size() && bStart + i < b.size() &&
+           a[i] == b[bStart + i]) {
+        ++i;
+    }
+    return i;
+}
+
+TrieNode* Trie::splitChild(TrieNode* parent,
+                           char childKey,
+                           size_t splitPos) {
+    auto childIt = parent->children.find(childKey);
+    if (childIt == parent->children.end()) return nullptr;
+
+    std::unique_ptr<TrieNode> oldChild = std::move(childIt->second);
+    std::string commonEdge = oldChild->edge.substr(0, splitPos);
+    oldChild->edge = oldChild->edge.substr(splitPos);
+
+    auto middle = std::make_unique<TrieNode>(commonEdge);
+    char oldKey = oldChild->edge.front();
+    middle->children[oldKey] = std::move(oldChild);
+
+    TrieNode* middlePtr = middle.get();
+    childIt->second = std::move(middle);
+    return middlePtr;
+}
+
+void Trie::insert(const std::string& normName, int restaurantId) {
+    std::string key = asciiKey(normName);
+    TrieNode* cur = m_root.get();
+    size_t pos = 0;
+
+    while (pos < key.size()) {
+        char next = key[pos];
+        auto childIt = cur->children.find(next);
+        if (childIt == cur->children.end()) {
+            auto leaf = std::make_unique<TrieNode>(key.substr(pos));
+            leaf->isEnd = true;
+            leaf->restaurantIds.push_back(restaurantId);
+            cur->children[next] = std::move(leaf);
+            ++m_size;
+            return;
+        }
+
+        TrieNode* child = childIt->second.get();
+        size_t common = commonPrefixLen(child->edge, key, pos);
+        if (common == child->edge.size()) {
+            cur = child;
+            pos += common;
+            continue;
+        }
+
+        TrieNode* middle = splitChild(cur, next, common);
+        pos += common;
+        if (pos == key.size()) {
+            middle->isEnd = true;
+            middle->restaurantIds.push_back(restaurantId);
+        } else {
+            auto leaf = std::make_unique<TrieNode>(key.substr(pos));
+            leaf->isEnd = true;
+            leaf->restaurantIds.push_back(restaurantId);
+            middle->children[key[pos]] = std::move(leaf);
+        }
+        ++m_size;
+        return;
+    }
+
     cur->isEnd = true;
     cur->restaurantIds.push_back(restaurantId);
     ++m_size;
 }
 
 // ---------------------------------------------------------------------------
-// fuzzySearch: Levenshtein DFS with early pruning.
+// fuzzySearch: Levenshtein DFS over compressed edges.
 //
-// We maintain one DP row per Trie level, using the classic "current-row"
-// approach.  At each node we compute the new DP row from the parent row.
-// If the minimum value in the current row exceeds maxDist we prune the
-// entire subtree.
+// Each radix node may represent several characters. We still update one DP row
+// per character, but avoid storing one heap node for every single character.
 // ---------------------------------------------------------------------------
 std::vector<FuzzyMatch> Trie::fuzzySearch(const std::string& query,
-                                           int maxDist) const {
+                                          int maxDist) const {
     std::vector<FuzzyMatch> results;
+    std::string key = asciiKey(query);
 
-    // Initial DP row: distance from empty string prefix to query prefixes
-    int qlen = static_cast<int>(query.size());
+    int qlen = static_cast<int>(key.size());
     std::vector<int> initRow(qlen + 1);
     for (int j = 0; j <= qlen; ++j) initRow[j] = j;
 
-    // Explore each child of root
-    for (int c = 0; c < 128; ++c) {
-        if (m_root->children[c])
-            dfs(m_root->children[c].get(),
-                static_cast<char>(c),
-                std::string(1, static_cast<char>(c)),
-                query, initRow, results, maxDist);
+    for (const auto& kv : m_root->children) {
+        dfsEdge(kv.second.get(), "", key, initRow, results, maxDist);
     }
 
-    // De-duplicate by restaurantId keeping best (lowest) edit distance
-    // Sort by (editDistance ASC, restaurantId ASC) then deduplicate
     std::sort(results.begin(), results.end(),
-              [](const FuzzyMatch& a, const FuzzyMatch& b){
+              [](const FuzzyMatch& a, const FuzzyMatch& b) {
                   if (a.restaurantId != b.restaurantId)
                       return a.restaurantId < b.restaurantId;
                   return a.editDistance < b.editDistance;
               });
     std::vector<FuzzyMatch> deduped;
-    for (auto& fm : results) {
+    for (const auto& fm : results) {
         if (deduped.empty() || deduped.back().restaurantId != fm.restaurantId)
             deduped.push_back(fm);
     }
     return deduped;
 }
 
-void Trie::dfs(const TrieNode* node,
-               char            ch,
-               const std::string& word,
-               const std::string& query,
-               std::vector<int>&  prevRow,
-               std::vector<FuzzyMatch>& results,
-               int maxDist) const {
+std::vector<int> Trie::nextDpRow(char ch,
+                                 const std::string& query,
+                                 const std::vector<int>& prevRow,
+                                 int wordLength) {
     int qlen = static_cast<int>(query.size());
-    // Compute current DP row
     std::vector<int> currRow(qlen + 1);
-    currRow[0] = static_cast<int>(word.size()); // deletions from word to empty
+    currRow[0] = wordLength;
 
-    int rowMin = currRow[0];
     for (int j = 1; j <= qlen; ++j) {
-        int cost = (query[j-1] == ch) ? 0 : 1;
+        int cost = (query[j - 1] == ch) ? 0 : 1;
         currRow[j] = std::min({
-            prevRow[j]   + 1,           // deletion
-            currRow[j-1] + 1,           // insertion
-            prevRow[j-1] + cost         // substitution / match
+            prevRow[j] + 1,
+            currRow[j - 1] + 1,
+            prevRow[j - 1] + cost
         });
-        rowMin = std::min(rowMin, currRow[j]);
+    }
+    return currRow;
+}
+
+void Trie::dfsEdge(const TrieNode* node,
+                   const std::string& wordPrefix,
+                   const std::string& query,
+                   const std::vector<int>& prevRow,
+                   std::vector<FuzzyMatch>& results,
+                   int maxDist) const {
+    std::vector<int> row = prevRow;
+    std::string word = wordPrefix;
+
+    for (char ch : node->edge) {
+        word.push_back(ch);
+        row = nextDpRow(ch, query, row, static_cast<int>(word.size()));
+        if (*std::min_element(row.begin(), row.end()) > maxDist)
+            return;
     }
 
-    // Pruning: if smallest value in row already exceeds maxDist, no child
-    // can ever produce a match
-    if (rowMin > maxDist) return;
-
-    // If this node marks a word end, check final distance
     if (node->isEnd) {
-        int dist = currRow[qlen];
+        int dist = row[query.size()];
         if (dist <= maxDist) {
             for (int rid : node->restaurantIds) {
                 results.push_back({rid, word, dist});
@@ -99,36 +167,47 @@ void Trie::dfs(const TrieNode* node,
         }
     }
 
-    // Recurse into children
-    for (int c = 0; c < 128; ++c) {
-        if (node->children[c]) {
-            dfs(node->children[c].get(),
-                static_cast<char>(c),
-                word + static_cast<char>(c),
-                query, currRow, results, maxDist);
-        }
+    for (const auto& kv : node->children) {
+        dfsEdge(kv.second.get(), word, query, row, results, maxDist);
     }
 }
 
 // ---------------------------------------------------------------------------
-// prefixSearch: collect all restaurant IDs under a given prefix
+// prefixSearch: supports prefixes that stop in the middle of a compressed edge
 // ---------------------------------------------------------------------------
 std::vector<int> Trie::prefixSearch(const std::string& prefix) const {
+    std::string key = asciiKey(prefix);
     const TrieNode* cur = m_root.get();
-    for (unsigned char c : prefix) {
-        if (c >= 128 || !cur->children[c]) return {};
-        cur = cur->children[c].get();
+    size_t pos = 0;
+
+    while (pos < key.size()) {
+        auto childIt = cur->children.find(key[pos]);
+        if (childIt == cur->children.end()) return {};
+
+        const TrieNode* child = childIt->second.get();
+        size_t common = commonPrefixLen(child->edge, key, pos);
+        if (common == key.size() - pos) {
+            std::vector<int> ids;
+            collectIds(child, ids);
+            return ids;
+        }
+        if (common < child->edge.size()) return {};
+
+        cur = child;
+        pos += common;
     }
-    // BFS/DFS collect all IDs in subtree
+
     std::vector<int> ids;
-    std::vector<const TrieNode*> stack;
-    stack.push_back(cur);
-    while (!stack.empty()) {
-        const TrieNode* n = stack.back(); stack.pop_back();
-        if (n->isEnd)
-            ids.insert(ids.end(), n->restaurantIds.begin(), n->restaurantIds.end());
-        for (int c = 0; c < 128; ++c)
-            if (n->children[c]) stack.push_back(n->children[c].get());
-    }
+    collectIds(cur, ids);
     return ids;
+}
+
+void Trie::collectIds(const TrieNode* node, std::vector<int>& ids) {
+    if (node->isEnd)
+        ids.insert(ids.end(), node->restaurantIds.begin(),
+                   node->restaurantIds.end());
+
+    for (const auto& kv : node->children) {
+        collectIds(kv.second.get(), ids);
+    }
 }

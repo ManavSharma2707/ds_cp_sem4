@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <vector>
 #include <memory>
 #include <unordered_set>
@@ -17,7 +18,7 @@ struct KDResult {
 
 class KDTree {
 public:
-    KDTree() : m_root(nullptr) {}
+    KDTree() : m_root(nullptr), m_size(0) {}
 
     // Build balanced KD-Tree from a list of points
     void build(std::vector<Point2D> points);
@@ -28,6 +29,7 @@ public:
                               const std::unordered_set<int>* candidateIds = nullptr) const;
 
     bool empty() const { return m_root == nullptr; }
+    size_t size() const { return m_size; }
 
 private:
     struct Node {
@@ -37,6 +39,7 @@ private:
     };
 
     std::unique_ptr<Node> m_root;
+    size_t m_size;
 
     std::unique_ptr<Node> buildRecursive(std::vector<Point2D>& pts,
                                          int lo, int hi, int depth);
